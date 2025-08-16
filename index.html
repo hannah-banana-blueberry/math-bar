@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mini Equation Editor</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.10/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.10/dist/katex.min.js"></script>
+<style>
+body { font-family: system-ui, sans-serif; margin: 24px; }
+#editor {
+  border: 1px solid #d0d7de; border-radius: 8px;
+  padding: 12px; min-height: 140px; line-height: 1.5;
+  position: relative;
+  white-space: pre-wrap;
+}
+#editor.empty::before {
+  content: "Type here… then use Insert Equation. Double-click a math box to edit it.";
+  color: #888;
+  pointer-events: none;
+  position: absolute;
+  left: 12px;
+  top: 12px;
+}
+.toolbar { display: flex; gap: 8px; margin: 12px 0 8px; flex-wrap: wrap; }
+.toolbar button, .toolbar select {
+  border: 1px solid #d0d7de; background: #fff; border-radius: 8px;
+  padding: 6px 10px; cursor: pointer; box-shadow: 0 1px 0 rgba(0,0,0,.03);
+}
+.toolbar button[disabled], .toolbar select[disabled] { opacity: .5; cursor: not-allowed; }
+
+.math-node {
+  display: inline-flex; align-items: center; gap: 2px;
+  padding: 2px 4px; margin: 0 2px;
+  border: 1px dashed transparent; border-radius: 6px;
+  background: #fffefc;
+}
+.math-node.editing { border-color: #9aa6b2; background: #f7fafc; }
+.math-render { display: inline-block; }
+.math-edit {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 14px; line-height: 1.4;
+  padding: 2px 4px; min-width: 140px; max-width: 60vw;
+  border: 1px solid #cbd5e1; border-radius: 6px;
+  outline: none; resize: horizontal;
+}
+</style>
+</head>
+<body>
+
+<div class="toolbar">
+  <button id="btn-insert-eq">Insert Equation</button>
+  <button id="btn-exp" disabled>Exponent x^{•}</button>
+  <button id="btn-sqrt" disabled>√ Square root</button>
+  <button id="btn-frac" disabled>Fraction a/b</button>
+  <select id="set-ops-palette" disabled>
+    <option value="">Set Operation</option>
+    <option value="\\cup">∪ Union</option>
+    <option value="\\cap">∩ Intersection</option>
+    <option value="\\setminus">∖ Set Difference</option>
+    <option value="\\subseteq">⊆ Subset</option>
+    <option value="\\in">∈ Element of</option>
+  </select>
+  <button id="btn-sum" disabled>∑ Sum</button>
+  <button id="btn-limit" disabled>lim Limit</button>
+  <button id="btn-choose" disabled>(n choose k)</button>
+  <button id="btn-matrix" disabled>Matrix</button>
+  <button id="btn-gt" disabled>></button>
+  <button id="btn-lt" disabled><</button>
+  <button id="btn-ge" disabled>≥</button>
+  <button id="btn-le" disabled>≤</button>
+  <button id="btn-ne" disabled>≠</button>
+  <button id="btn-forall" disabled>∀</button>
+  <button id="btn-exists" disabled>∃</button>
+  <button id="btn-and" disabled>∧</button>
+  <button id="btn-or" disabled>∨</button>
+  <button id="btn-implies" disabled>→</button>
+  <button id="btn-equiv" disabled>↔</button>
+</div>
+
+<div id="editor" contenteditable="true" spellcheck="false" class="empty"></div>
+
+<script>
+const editor = document.getElementById('editor');
+const btnInsert = document.getElementById('btn-insert-eq');
+const btnExp = document.getElementById('btn-exp');
+const btnSqrt = document.getElementById('btn-sqrt');
+const btnFrac = document.getElementById('btn-frac');
+const setOpsPalette = document.getElementById('set-ops-palette');
+const btnSum = document.getElementById('btn-sum');
+const btnLimit = document.getElementById('btn-limit');
+const btnChoose = document.getElementById('btn-choose');
+const btnMatrix = document.getElementById('btn-matrix');
+const btnGT = document.getElementById('btn-gt');
+const btnLT = document.getElementById('btn-lt');
+const btnGE = document.getElementById('btn-ge');
+const btnLE = document.getElementById('btn-le');
+const btnNE = document.getElementById('btn-ne');
+const btnForall = document.getElementById('btn-forall');
+const btnExists = document.getElementById('btn-exists');
+const btnAnd = document.getElementById('btn-and');
+const btnOr = document.getElementById('btn-or');
+const btnImplies = document.getElementById('btn-implies');
+const btnEquiv = document.getElementById('btn-equiv');
+
+let activeMath = null;
+let caretPosition = 0;
+
+// --- Utilities ---
+function renderLatexInto(el, latex) {
+  try { katex.render(latex || ' ', el, { throwOnError: false, displayMode: false }); }
+  catch (e) { el.textContent = latex; }
+}
+
+function placeNodeAtCaret(container, node) {
+  const sel = window.getSelection();
+  const range = sel.rangeCount ? sel.getRangeAt(0) : document.createRange();
+  range.deleteContents();
+  range.insertNode(node);
+  const space = document.createTextNode('\u2003'); 
+  node.after(space);
+  range.setStartAfter(space); range.collapse(true);
+  sel.removeAllRanges(); sel.addRange(range);
+}
+
+function insertTemplate(tpl, cursorOffset) {
+  if (!activeMath) return;
+  const input = activeMath.querySelector('.math-edit');
+  input.focus();
+  const start = input.selectionStart;
+  const end = input.selectionEnd;
+  const before = input.value.slice(0, start);
+  const after  = input.value.slice(end);
+  input.value = before + tpl + after;
+  renderLatexInto(activeMath.querySelector('.math-render'), input.value);
+  const newPos = start + cursorOffset;
+  input.setSelectionRange(newPos, newPos);
+  input.size = Math.max(8, input.value.length + 2);
+  caretPosition = newPos;
+}
+
+// --- Math Node Factory ---
+function createMathNode(initial = '') {
+  const wrap = document.createElement('span');
+  wrap.className = 'math-node';
+  wrap.contentEditable = 'true';
+
+  const render = document.createElement('span'); render.className = 'math-render';
+  const input = document.createElement('input'); input.className = 'math-edit';
+  input.type = 'text'; input.value = initial; input.style.display = 'none';
+
+  wrap.appendChild(render);
+  wrap.appendChild(input);
+  renderLatexInto(render, input.value);
+
+  wrap.addEventListener('dblclick', () => startEditingMath(wrap));
+  wrap.addEventListener('keydown', (e) => { 
+    if (!e.target.classList.contains('math-edit')) e.preventDefault(); 
+  });
+
+  input.addEventListener('input', () => { renderLatexInto(render, input.value); saveCaretPosition(); });
+  input.addEventListener('keydown', (e) => { 
+    if (e.key === 'Enter' || e.key === 'Escape') { 
+      e.preventDefault(); finishEditingMath(wrap); 
+    }
+  });
+  input.addEventListener('click', saveCaretPosition);
+  input.addEventListener('keyup', saveCaretPosition);
+  input.addEventListener('focus', saveCaretPosition);
+  return wrap;
+}
+
+function startEditingMath(wrap) {
+  if (activeMath && activeMath !== wrap) finishEditingMath(activeMath);
+  activeMath = wrap;
+  wrap.classList.add('editing');
+  const input = wrap.querySelector('.math-edit');
+  input.style.display = 'inline-block';
+  input.size = Math.max(8, input.value.length + 2);
+  input.focus(); input.setSelectionRange(input.value.length, input.value.length);
+  caretPosition = input.selectionStart;
+  setPaletteEnabled(true);
+}
+
+function finishEditingMath(wrap) {
+  if (!wrap) return;
+  const input = wrap.querySelector('.math-edit');
+  input.style.display = 'none';
+  wrap.classList.remove('editing'); activeMath = null; setPaletteEnabled(false);
+  const range = document.createRange();
+  range.setStartAfter(wrap); range.collapse(true);
+  const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
+}
+
+// --- Placeholder ---
+function isEditorReallyEmpty() {
+  if (editor.innerText.trim() !== "") return false;
+  return editor.querySelectorAll('.math-node').length === 0;
+}
+function updateEditorPlaceholder() {
+  if (isEditorReallyEmpty()) editor.classList.add("empty");
+  else editor.classList.remove("empty");
+}
+updateEditorPlaceholder();
+editor.addEventListener("focus", () => editor.classList.remove("empty"));
+editor.addEventListener("blur", updateEditorPlaceholder);
+
+// --- Caret tracking ---
+function saveCaretPosition() { if (!activeMath) return; caretPosition = activeMath.querySelector('.math-edit').selectionStart; }
+
+// --- Toolbar Buttons ---
+[btnExp,btnSqrt,btnFrac,btnSum,btnLimit,btnChoose,btnMatrix,btnGT,btnLT,btnGE,btnLE,btnNE,btnForall,btnExists,btnAnd,btnOr,btnImplies,btnEquiv].forEach(b=>b.addEventListener('mousedown',e=>e.preventDefault()));
+
+btnInsert.addEventListener('click', ()=>{
+  const node = createMathNode('');
+  placeNodeAtCaret(editor,node);
+  startEditingMath(node);
+  updateEditorPlaceholder(); 
+});
+btnExp.addEventListener('click', ()=>insertTemplate('^{ }',2));
+btnSqrt.addEventListener('click', ()=>insertTemplate('\\sqrt{ }',6));
+btnFrac.addEventListener('click', ()=>insertTemplate('\\frac{ }{ }',6));
+setOpsPalette.addEventListener('change',()=>{
+  if(!activeMath)return;
+  const symbol=setOpsPalette.value.replace(/\\\\/g,'\\'); if(!symbol)return;
+  const input=activeMath.querySelector('.math-edit'); input.focus(); input.setSelectionRange(caretPosition,caretPosition);
+  insertTemplate(symbol+' ', symbol.length+1); setOpsPalette.value='';
+});
+btnSum.addEventListener('click',()=>insertTemplate('\\sum_{i=1}^{n} ',9));
+btnLimit.addEventListener('click',()=>insertTemplate('\\lim_{n\\to\\infty} ',13));
+btnChoose.addEventListener('click',()=>insertTemplate('\\binom{n}{k} ',6));
+btnMatrix.addEventListener('click',()=>insertTemplate('\\begin{bmatrix} & \\\\ & \\end{bmatrix} ',13));
+btnGT.addEventListener('click',()=>insertTemplate('>',1));
+btnLT.addEventListener('click',()=>insertTemplate('<',1));
+btnGE.addEventListener('click',()=>insertTemplate('\\ge ',4));
+btnLE.addEventListener('click',()=>insertTemplate('\\le ',4));
+btnNE.addEventListener('click',()=>insertTemplate('\\neq ',5));
+btnForall.addEventListener('click',()=>insertTemplate('\\forall ',7));
+btnExists.addEventListener('click',()=>insertTemplate('\\exists ',7));
+btnAnd.addEventListener('click',()=>insertTemplate('\\wedge ',7));
+btnOr.addEventListener('click',()=>insertTemplate('\\vee ',6));
+btnImplies.addEventListener('click',()=>insertTemplate('\\implies ',8));
+btnEquiv.addEventListener('click',()=>insertTemplate('\\iff ',5));
+
+function setPaletteEnabled(on){
+  [btnExp,btnSqrt,btnFrac,btnSum,btnLimit,btnChoose,btnMatrix,btnGT,btnLT,btnGE,btnLE,btnNE,btnForall,btnExists,btnAnd,btnOr,btnImplies,btnEquiv].forEach(b=>b.disabled=!on);
+  setOpsPalette.disabled=!on;
+}
+
+// finish editing math if clicking outside
+editor.addEventListener('mousedown',(e)=>{ if(!e.target.closest('.math-node') && activeMath) finishEditingMath(activeMath); });
+
+// --- Prevent extra line breaks with proper cursor placement ---
+editor.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    const sel = window.getSelection();
+    if (!sel.rangeCount) return;
+    const range = sel.getRangeAt(0);
+    const br = document.createElement('br');
+    const zwsp = document.createTextNode('\u200B'); // zero-width space
+    range.deleteContents();
+    range.insertNode(br);
+    br.after(zwsp);
+    range.setStartAfter(zwsp);
+    range.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+});
+</script>
+</body>
+</html>
